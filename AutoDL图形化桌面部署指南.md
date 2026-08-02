@@ -6,23 +6,37 @@
 
 ## 一、原理简说
 
+### 直接访问（不稳定，不推荐）
+
 ```
-你的电脑                     AutoDL 实例
-┌──────────┐                ┌──────────────┐
-│ 浏览器    │ ──https────→  │  noVNC 6080  │
-│          │                │     ↓        │
-│          │                │ websockify   │
-│          │                │     ↓        │
-│          │                │  VNC :5901   │
-│          │                │     ↓        │
-│          │                │   XFCE 桌面   │
-└──────────┘                └──────────────┘
+你的电脑                      AutoDL 代理               AutoDL 实例
+┌──────────┐              ┌──────────────┐          ┌──────────────┐
+│ 浏览器    │ ─https────→ │ 公网代理      │ ─?──→   │ websockify   │
+│          │              │ 可能吞        │          │     ↓        │
+│          │              │ WebSocket     │          │  VNC :5901   │
+└──────────┘              └──────────────┘          └──────────────┘
 ```
+
+> AutoDL 的公网代理主要为 HTTP（Jupyter/TensorBoard）设计，WebSocket 升级请求**偶尔被吞**——昨天能连今天不行是常态。
+
+### SSH 端口转发（推荐，稳如狗）
+
+```
+你的电脑                                                    AutoDL 实例
+┌────────────┐           SSH 加密隧道                  ┌──────────────┐
+│ 浏览器      │ ───→ localhost:6080 ─── (-L) ───→     │ websockify   │
+│            │                                        │     ↓        │
+│            │         全程加密、无代理拦截              │  VNC :5901   │
+└────────────┘                                        └──────────────┘
+```
+
+> 用 `ssh -L` 把远程 6008 端口搬到本地 6080，浏览器访问 `localhost:6080`，**完全绕过 AutoDL 公网代理，又快又稳**。
 
 - **VNC**：远程桌面协议，在实例上跑一个虚拟显示器。
 - **websockify**：把 VNC 协议转成 WebSocket，让浏览器能懂。
 - **noVNC**：浏览器端的 VNC 客户端，不用装任何软件。
 - **XFCE**：轻量桌面环境，几百 MB，不抢 GPU 显存。
+- **SSH 端口转发 (`-L`)**：把你本地端口的数据，通过 SSH 加密隧道送到远程端口。
 
 ---
 
@@ -124,9 +138,35 @@ websockify --web=/usr/share/novnc/ 6008 localhost:5901
    ```
 3. 点连接按钮 → 输第 3 步设的 VNC 密码 → 看到桌面。
 
+> ⚠️ 如果公网地址连不上（最常见情况），请用下面的 SSH 端口转发方案。
+
 ---
 
-## 四、常见问题（全部踩过的坑）
+### 第 9 步（强烈推荐）：用 SSH 端口转发代替公网地址
+
+AutoDL 的公网代理不稳定（WebSocket 经常被拦），**推荐在本地电脑上**用 SSH 端口转发直达，又快又稳。
+
+```bash
+# 在你本地 Windows 的 PowerShell/CMD 里跑（不是远程实例里跑！）
+ssh -L 6080:localhost:6008 -p 你的SSH端口 root@你的AutoDL地址
+```
+
+> - `6080` 是本地任意空闲端口，`6008` 是远程 websockify 实际绑的端口。
+> - 这条命令同时也是一个正常的 SSH 连接，保持终端开着别关。
+
+然后浏览器访问：
+
+```
+http://localhost:6080/vnc.html
+```
+
+**为什么要这样？** 流量走 SSH 加密隧道，绕过了 AutoDL 公网代理。代理不一定每次都正确处理 WebSocket 升级请求——昨天能连、今天不能连就是代理的锅，SSH 端口转发一劳永逸。
+
+> 如果本地端口被占（`bind: Permission denied`），换一个本地端口，比如 `-L 6081:localhost:6008`，浏览器对应访问 `localhost:6081/vnc.html`。
+
+---
+
+## 四、常见问题（全部踩过的坑，共 10 个）
 
 ### 🕳️ 坑 1：noVNC 打开只看到文件目录列表
 
@@ -232,18 +272,72 @@ websockify --web=/usr/share/novnc/ 6008 localhost:5901
 
 ---
 
-### 🕳️ 坑 6：不用时记得关机（省 GPU 卡时）
+### 🕳️ 坑 6：AutoDL 公网代理吞 WebSocket（最大坑）
+
+**现象**：昨天能正常通过公网地址连桌面，今天同样的地址连不上。websockify 日志正常，`curl localhost:6008/vnc.html` 也能返回页面。
+
+**原因**：AutoDL 的公网反代主要为 HTTP（Jupyter/TensorBoard）设计，偶尔不转发 WebSocket 升级请求。实例重建/重新分配后，后端路由变化可能导致代理行为不一致。
+
+**解决**：**不要走公网代理**，改用 SSH 端口转发（第 9 步）。本地浏览器访问 `http://localhost:6080/vnc.html`，流量走 SSH 加密隧道，彻底绕过代理。
+
+---
+
+### 🕳️ 坑 7：`ssh -L` 跑错了机器
+
+**现象**：在 AutoDL 实例的 SSH 终端里跑了 `ssh -L 6008:localhost:6008 -p 26947 root@connect.weste.seetacloud.com`，等于 SSH 自己连自己（套娃）。
+
+**原因**：`ssh -L` 的作用是"把本地端口映射到远程"，所以必须在**本地电脑（Windows）**上执行，不是在远程实例里执行。
+
+**解决**：关掉套娃终端，在 Windows 的 PowerShell / CMD 里跑端口转发命令。
+
+> 一句话记死：**本地跑 `ssh -L`，远程跑 `websockify`。**
+
+---
+
+### 🕳️ 坑 8：本地端口被占用
+
+**现象**：在 Windows 跑 `ssh -L 6008:localhost:6008` 时输出 `bind [127.0.0.1]:6008: Permission denied`。
+
+**原因**：6008 已经被占（可能是上次的 SSH 转发没关，或者有别的程序在监听）。
+
+**解决**：换一个本地空闲端口，比如：
+```bash
+ssh -L 6080:localhost:6008 -p 26947 root@connect.weste.seetacloud.com
+```
+然后浏览器访问 `http://localhost:6080/vnc.html`。注意 `-L` 的格式是 `本地端口:远程地址:远程端口`，只改左边那个数字。
+
+---
+
+### 🕳️ 坑 9：精简 Ubuntu 缺少常用命令
+
+**现象**：`ss -tlnp` 报 `command not found`，`netstat` 也没有。
+
+**原因**：AutoDL 的镜像是精简过的 Ubuntu，砍掉了很多非必需包。`ss` 来自 `iproute2`，`netstat` 来自 `net-tools`。
+
+**解决**：用 `lsof` 替代（通常自带）：
+```bash
+lsof -i :5901    # 查 VNC 在不在
+lsof -i :6008    # 查 websockify 在不在
+```
+或者直接看进程：
+```bash
+ps aux | grep -E "vnc|websockify"
+```
+
+---
+
+### 🕳️ 坑 10：不用时记得关机（省 GPU 卡时）
 
 桌面环境占用内存和 CPU，长时间开着就是在烧卡时。不用的时候：
 
 - **短期不用（几小时）**：AutoDL 控制台点 **关机**（非释放）——存储费还在算但便宜。
-- **完全不用了**：**释放实例**——记得数据存在 `/root/autodl-fs`（持久化盘）里才不会丢。
+- **完全不用了**：**释放实例**——记得数据存在 `/root/autodl-tmp`（数据盘，关机不丢）里才不会丢。
 
 ---
 
 ## 五、快速重启命令（收藏用）
 
-每次 SSH 登上去或实例重启后，一条条跑：
+### 远程端（SSH 进入实例后跑）
 
 ```bash
 # 清理可能的锁文件
@@ -256,7 +350,19 @@ vncserver :1 -geometry 1280x800 -depth 24
 websockify --web=/usr/share/novnc/ 6008 localhost:5901
 ```
 
-然后浏览器访问 `https://你的地址:8443/vnc.html`，输密码进桌面。
+### 本地端（你的 Windows 上新开一个终端跑）
+
+```bash
+ssh -L 6080:localhost:6008 -p 你的SSH端口 root@你的AutoDL地址
+```
+
+### 浏览器
+
+```
+http://localhost:6080/vnc.html
+```
+
+> 三句话记死：**远程跑 VNC + websockify，本地跑 `ssh -L`，浏览器打 `localhost`。**
 
 ---
 

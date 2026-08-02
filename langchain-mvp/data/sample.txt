@@ -1,0 +1,12 @@
+LangChain 是一个用于构建 LLM 应用的开发框架，诞生于 2022 年 10 月。
+它的核心理念是"链"（Chain）——把 LLM、提示词、工具、数据等组件像乐高一样拼接起来。
+
+核心概念：
+1. Model I/O：LLM 的输入输出封装，包括 PromptTemplate、LLM、OutputParser
+2. Retrieval：文档加载、文本分割、向量存储、检索，构成 RAG 管线
+3. Chains：组合多个组件形成端到端的工作流
+4. Agents：让 LLM 自主决定调用什么工具，适合复杂任务
+5. Memory：让对话"记住"上下文，而不是一问一答无状态
+
+LangChain 支持的模型供应商包括 OpenAI、Anthropic、Google、HuggingFace 等几十家。
+在 Python 和 JavaScript/TypeScript 两种语言中都有完整的 SDK。
